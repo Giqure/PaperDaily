@@ -15,7 +15,10 @@ import { suggestScopeFields } from './suggest.js';
 const router = Router();
 
 const MAX_NAME_LEN = 80;
-const MIN_NAME_LEN = 8; // names below this are too vague to query/curate on
+// Names below these lengths are too vague to query/curate on. Chinese packs more
+// meaning per character, so a name containing Han characters needs fewer.
+const MIN_NAME_LEN = 8;
+const MIN_NAME_LEN_HAN = 4;
 const MAX_QUERY_LEN = 200;
 const MAX_QUERIES = 8; // per scope — keeps the morning collection bounded
 const MAX_INTERESTS_LEN = 600;
@@ -27,6 +30,19 @@ const MAX_AUTHORED_SCOPES = 10; // per user — scopes introduced to the catalog
 // index on scopes.name still dedupes exact matches.
 function normalizeName(raw) {
   return String(raw ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function minNameLen(name) {
+  return /\p{Script=Han}/u.test(name) ? MIN_NAME_LEN_HAN : MIN_NAME_LEN;
+}
+
+// Length check for one (normalized, non-empty) name; returns an error message
+// or null.
+function nameLengthError(name) {
+  const min = minNameLen(name);
+  if (name.length < min) return `Name must be at least ${min} characters.`;
+  if (name.length > MAX_NAME_LEN) return `Name must be at most ${MAX_NAME_LEN} characters.`;
+  return null;
 }
 
 // Clean a list of arXiv query strings: trim, drop empties, dedupe, cap count.
@@ -88,32 +104,26 @@ router.post('/', writeLimiter, (req, res) => {
  * POST /api/subscriptions/scopes — author a new scope and follow it. The scope
  * is private to its author: only they can see it in their catalog or subscribe
  * to it. Each user may have at most MAX_AUTHORED_SCOPES live.
- * Body: { name, queries: string[], interests }.
+ * Body: { nameZh, nameEn, queries: string[], interests } with at least one of
+ * nameZh/nameEn. The canonical `name` is derived (Chinese first). A `name` sent
+ * by an older client is still honored as the canonical name.
  */
 router.post('/scopes', writeLimiter, (req, res) => {
-  const name = normalizeName(req.body?.name);
+  const legacyName = normalizeName(req.body?.name);
   const nameEn = normalizeName(req.body?.nameEn);
   const nameZh = normalizeName(req.body?.nameZh);
+  const name = legacyName || nameZh || nameEn;
   const queries = normalizeQueries(req.body?.queries);
   const interests = String(req.body?.interests ?? '').trim();
 
   if (!name) {
-    return res.status(400).json({ error: 'A scope name is required.' });
-  }
-  if (name.length < MIN_NAME_LEN) {
     return res
       .status(400)
-      .json({ error: `Name must be at least ${MIN_NAME_LEN} characters.` });
+      .json({ error: 'A Chinese or English scope name is required.' });
   }
-  if (name.length > MAX_NAME_LEN) {
-    return res
-      .status(400)
-      .json({ error: `Name must be at most ${MAX_NAME_LEN} characters.` });
-  }
-  if (nameEn.length > MAX_NAME_LEN || nameZh.length > MAX_NAME_LEN) {
-    return res
-      .status(400)
-      .json({ error: `Name must be at most ${MAX_NAME_LEN} characters.` });
+  for (const n of [legacyName, nameZh, nameEn]) {
+    const err = n && nameLengthError(n);
+    if (err) return res.status(400).json({ error: err });
   }
   if (!queries.length) {
     return res
@@ -149,7 +159,8 @@ router.post('/scopes', writeLimiter, (req, res) => {
   const created = createScope(req.user.id, {
     name,
     nameEn: nameEn || null,
-    nameZh: nameZh || name,
+    // Older clients sent the Chinese name only as `name`; keep it as the label.
+    nameZh: nameZh || legacyName || null,
     queries,
     interests,
   });
@@ -179,15 +190,9 @@ router.post('/scopes/suggest', aiSuggestLimiter, async (req, res) => {
   if (!name) {
     return res.status(400).json({ error: 'A scope name is required.' });
   }
-  if (name.length < MIN_NAME_LEN) {
-    return res
-      .status(400)
-      .json({ error: `Name must be at least ${MIN_NAME_LEN} characters.` });
-  }
-  if (name.length > MAX_NAME_LEN) {
-    return res
-      .status(400)
-      .json({ error: `Name must be at most ${MAX_NAME_LEN} characters.` });
+  const lengthError = nameLengthError(name);
+  if (lengthError) {
+    return res.status(400).json({ error: lengthError });
   }
 
   let suggestion;
@@ -217,13 +222,12 @@ router.post('/scopes/suggest', aiSuggestLimiter, async (req, res) => {
   }
 
   // Keep each refined name within bounds; drop it (empty) if unusable so the
-  // client can fall back to what the user typed. The Chinese name doubles as the
-  // canonical fallback when the model returned nothing for it.
+  // client keeps what the user typed in that field.
   const clampName = (n) => {
     const v = normalizeName(n);
-    return v.length >= MIN_NAME_LEN && v.length <= MAX_NAME_LEN ? v : '';
+    return v && !nameLengthError(v) ? v : '';
   };
-  const nameZh = clampName(suggestion.nameZh) || name;
+  const nameZh = clampName(suggestion.nameZh);
   const nameEn = clampName(suggestion.nameEn);
 
   res.json({ nameZh, nameEn, queries, interests });

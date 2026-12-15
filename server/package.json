@@ -10,7 +10,7 @@
     "reporter": "node src/scripts/run-reporter.js"
   },
   "dependencies": {
-    "better-sqlite3": "11.8.1",
+    "better-sqlite3": "13.2.0",
     "better-sqlite3-session-store": "0.1.0",
     "cors": "2.8.5",
     "express": "4.22.2",

@@ -50,9 +50,16 @@ function s() {
       // A name collision within this user's catalog view: a seeded scope or one
       // they authored. Another user's private scope of the same name is invisible
       // to them and does NOT collide — names are unique per author, not global.
-      visibleScopeByName: db.prepare(
-        'SELECT id FROM scopes WHERE name = @name AND (created_by IS NULL OR created_by = @user_id)'
-      ),
+      // Any of the new scope's names (@a/@b/@c, null when absent) matching any
+      // existing name, zh label, or en label counts; lower() folds ASCII case.
+      visibleScopeByAnyName: db.prepare(`
+        SELECT id FROM scopes
+        WHERE (created_by IS NULL OR created_by = @user_id)
+          AND (lower(name) IN (lower(@a), lower(@b), lower(@c))
+            OR lower(name_zh) IN (lower(@a), lower(@b), lower(@c))
+            OR lower(name_en) IN (lower(@a), lower(@b), lower(@c)))
+        LIMIT 1
+      `),
       // The catalog a user may pick from: seeded scopes (no author) plus the
       // scopes they authored themselves. Another user's authored scope is
       // private and never listed here.
@@ -172,14 +179,20 @@ export function subscribedScopeIds(userId) {
  * Author a new catalog scope attributed to a user. The caller must have already
  * checked the authored-scope cap. Returns:
  *   { scope }            on success
- *   { duplicateName: true } if a scope with that name already exists in this
+ *   { duplicateName: true } if any of its names (canonical, zh or en) matches
+ *                        any name of a scope in this
  *                        user's catalog view (a seeded scope or one they
  *                        authored). Another user's private scope of the same
  *                        name is invisible and does not collide — names are
  *                        unique per author, not global.
  */
 export function createScope(userId, { name, nameEn, nameZh, queries, interests }) {
-  const existing = s().visibleScopeByName.get({ name, user_id: userId });
+  const existing = s().visibleScopeByAnyName.get({
+    a: name,
+    b: nameZh || null,
+    c: nameEn || null,
+    user_id: userId,
+  });
   if (existing) return { duplicateName: true };
   try {
     const info = s().insertScope.run({
