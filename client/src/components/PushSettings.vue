@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { settingsApi } from '../api.js';
+import { useSidePopover } from '../sidePopover.js';
 
 const { t } = useI18n();
 
@@ -18,8 +19,9 @@ const saved = ref(false);
 const emailBusy = ref(false);
 const emailNotice = ref('');
 
-// Collapsed by default — the rail stays clean until the user opens it.
-const open = ref(false);
+// The editor opens as a popover over the main column; the rail keeps the
+// collapsed summary underneath.
+const { open, root, trigger, popover, maxHeight, toggle, close } = useSidePopover();
 
 const route = useRoute();
 const router = useRouter();
@@ -119,90 +121,21 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="panel">
+  <section ref="root" class="panel side-panel">
     <header class="panel-head">
       <h2>{{ t('push.title') }}</h2>
-      <button class="link-btn" @click="open = !open">
-        {{ open ? t('push.done') : t('push.edit') }}
+      <button
+        ref="trigger"
+        class="link-btn"
+        aria-haspopup="dialog"
+        :aria-expanded="String(open)"
+        @click="toggle"
+      >
+        {{ t('push.edit') }}
       </button>
     </header>
 
     <div v-if="loading" class="muted">{{ t('push.loading') }}</div>
-
-    <template v-else-if="open">
-      <p class="muted push-intro">
-        {{ t('push.intro') }}
-      </p>
-
-      <p v-if="error" class="error">{{ error }}</p>
-
-      <!-- Email push: confirm-by-link to turn on, double-click to turn off. -->
-      <div class="channel">
-        <div class="channel-head">
-          <span class="channel-label">
-            {{ t('push.email') }}
-            <small class="muted">{{ t('push.emailTo', { email: settings.email }) }}</small>
-          </span>
-        </div>
-        <button
-          v-if="!settings.emailPushEnabled"
-          type="button"
-          class="ghost sm"
-          :disabled="emailBusy"
-          @click="turnOnEmail"
-        >
-          {{ emailBusy ? t('push.working') : t('push.turnOn') }}
-        </button>
-        <button
-          v-else
-          type="button"
-          class="ghost sm danger"
-          :title="t('push.turnOffTitle')"
-          :disabled="emailBusy"
-          @dblclick="turnOffEmail"
-        >
-          {{ emailBusy ? t('push.working') : t('push.turnOffDouble') }}
-        </button>
-        <p v-if="settings.emailPushEnabled" class="muted channel-state">{{ t('push.on') }}</p>
-        <p v-if="emailNotice" class="ok channel-state">{{ emailNotice }}</p>
-      </div>
-
-      <!-- Bark push: a device key the user saves directly. The Save button
-           commits Bark settings only — email has its own buttons above. -->
-      <form class="channel" @submit.prevent="save">
-        <div class="channel-head">
-          <span class="channel-label">
-            {{ t('push.bark') }}
-            <small class="muted">{{ t('push.barkSub') }}</small>
-          </span>
-          <label class="toggle-row">
-            <input v-model="settings.barkPushEnabled" type="checkbox" :disabled="saving" />
-            <span>{{ t('push.enable') }}</span>
-          </label>
-        </div>
-
-        <label v-if="settings.barkPushEnabled" class="bark-key">
-          {{ t('push.barkKey') }}
-          <input
-            v-model="settings.barkKey"
-            type="text"
-            maxlength="120"
-            :placeholder="t('push.barkKeyPlaceholder')"
-            :disabled="saving"
-          />
-          <small class="muted">
-            {{ t('push.barkKeyHint') }}
-          </small>
-        </label>
-
-        <div class="channel-foot">
-          <button type="submit" class="sm" :disabled="saving">
-            {{ saving ? t('push.saving') : t('push.saveBark') }}
-          </button>
-          <span v-if="saved" class="ok channel-state">{{ t('push.saved') }}</span>
-        </div>
-      </form>
-    </template>
 
     <!-- Collapsed summary -->
     <p v-else class="muted">
@@ -214,6 +147,101 @@ onMounted(async () => {
       </template>
       <template v-else>{{ t('push.pushOff') }}</template>
     </p>
+
+    <!-- Editor: opens left/down over the main column -->
+    <Transition name="side-popover">
+      <div
+        v-if="open"
+        ref="popover"
+        class="side-popover"
+        role="dialog"
+        tabindex="-1"
+        :aria-label="t('push.title')"
+        :style="{ maxHeight }"
+      >
+        <header class="panel-head">
+          <h2>{{ t('push.title') }}</h2>
+          <button class="link-btn" @click="close()">{{ t('push.done') }}</button>
+        </header>
+
+        <div v-if="loading" class="muted">{{ t('push.loading') }}</div>
+
+        <template v-else>
+          <p class="muted push-intro">
+            {{ t('push.intro') }}
+          </p>
+
+          <p v-if="error" class="error">{{ error }}</p>
+
+          <!-- Email push: confirm-by-link to turn on, double-click to turn off. -->
+          <div class="channel">
+            <div class="channel-head">
+              <span class="channel-label">
+                {{ t('push.email') }}
+                <small class="muted">{{ t('push.emailTo', { email: settings.email }) }}</small>
+              </span>
+            </div>
+            <button
+              v-if="!settings.emailPushEnabled"
+              type="button"
+              class="ghost sm"
+              :disabled="emailBusy"
+              @click="turnOnEmail"
+            >
+              {{ emailBusy ? t('push.working') : t('push.turnOn') }}
+            </button>
+            <button
+              v-else
+              type="button"
+              class="ghost sm danger"
+              :title="t('push.turnOffTitle')"
+              :disabled="emailBusy"
+              @dblclick="turnOffEmail"
+            >
+              {{ emailBusy ? t('push.working') : t('push.turnOffDouble') }}
+            </button>
+            <p v-if="settings.emailPushEnabled" class="muted channel-state">{{ t('push.on') }}</p>
+            <p v-if="emailNotice" class="ok channel-state">{{ emailNotice }}</p>
+          </div>
+
+          <!-- Bark push: a device key the user saves directly. The Save button
+               commits Bark settings only — email has its own buttons above. -->
+          <form class="channel" @submit.prevent="save">
+            <div class="channel-head">
+              <span class="channel-label">
+                {{ t('push.bark') }}
+                <small class="muted">{{ t('push.barkSub') }}</small>
+              </span>
+              <label class="toggle-row">
+                <input v-model="settings.barkPushEnabled" type="checkbox" :disabled="saving" />
+                <span>{{ t('push.enable') }}</span>
+              </label>
+            </div>
+
+            <label v-if="settings.barkPushEnabled" class="bark-key">
+              {{ t('push.barkKey') }}
+              <input
+                v-model="settings.barkKey"
+                type="text"
+                maxlength="120"
+                :placeholder="t('push.barkKeyPlaceholder')"
+                :disabled="saving"
+              />
+              <small class="muted">
+                {{ t('push.barkKeyHint') }}
+              </small>
+            </label>
+
+            <div class="channel-foot">
+              <button type="submit" class="sm" :disabled="saving">
+                {{ saving ? t('push.saving') : t('push.saveBark') }}
+              </button>
+              <span v-if="saved" class="ok channel-state">{{ t('push.saved') }}</span>
+            </div>
+          </form>
+        </template>
+      </div>
+    </Transition>
   </section>
 </template>
 
