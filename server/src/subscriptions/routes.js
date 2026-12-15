@@ -20,7 +20,7 @@ const MAX_QUERY_LEN = 200;
 const MAX_QUERIES = 8; // per scope — keeps the morning collection bounded
 const MAX_INTERESTS_LEN = 600;
 const MAX_SUBSCRIPTIONS = 50; // per user
-const MAX_AUTHORED_SCOPES = 3; // per user — scopes introduced to the catalog
+const MAX_AUTHORED_SCOPES = 10; // per user — scopes introduced to the catalog
 
 // Normalize a scope name: trim and collapse internal whitespace. Case is
 // preserved (names are display labels, e.g. "VLA与机器人基础模型") but the unique

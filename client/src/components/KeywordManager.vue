@@ -24,7 +24,7 @@ const emit = defineEmits(['changed', 'navigate']);
 
 const subscriptions = ref([]);
 const catalog = ref([]);
-const authored = ref({ used: 0, max: 3 });
+const authored = ref({ used: 0, max: 10 });
 const loading = ref(true);
 const submitting = ref(false);
 const error = ref('');
