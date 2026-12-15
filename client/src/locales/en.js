@@ -92,6 +92,7 @@ export default {
     done: 'Done',
     loading: 'Loading…',
     none: "You're not following any scopes yet.",
+    following: 'Following',
     authored: '{used}/{max} authored',
     fromCatalog: 'From the catalog',
     authorScope: '+ Author a scope',

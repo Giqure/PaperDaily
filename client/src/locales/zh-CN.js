@@ -91,6 +91,7 @@ export default {
     done: '完成',
     loading: '加载中…',
     none: '你还没有关注任何方向。',
+    following: '已关注',
     authored: '已创建 {used}/{max}',
     fromCatalog: '来自方向库',
     authorScope: '+ 创建方向',

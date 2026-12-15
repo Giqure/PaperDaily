@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { subscriptionsApi } from '../api.js';
 import { scopeLabel } from '../scopeLabel.js';
+import { useSidePopover } from '../sidePopover.js';
 
 const { t, locale } = useI18n();
 
@@ -30,7 +31,7 @@ const emit = defineEmits(['changed', 'navigate', 'filter']);
 
 const subscriptions = ref([]);
 const catalog = ref([]);
-const authored = ref({ used: 0, max: 3 });
+const authored = ref({ used: 0, max: 10 });
 const loading = ref(true);
 const submitting = ref(false);
 const error = ref('');
@@ -38,9 +39,9 @@ const error = ref('');
 // True while the AI fills the queries/interests fields from the name.
 const suggesting = ref(false);
 
-// Management UI (catalog picker, author form, delete buttons) is collapsed by
-// default — the sidebar reads as a clean scope nav until you choose to edit.
-const editing = ref(false);
+// Management UI (unfollow, catalog picker, author form) lives in a popover over
+// the main column, so the sidebar always reads as a clean scope nav.
+const { open, root, trigger, popover, maxHeight, toggle, close } = useSidePopover();
 
 // Create-scope form. The user types in one language; the AI fills both labels.
 // `name` is the canonical key (what they typed / the AI's zh name); nameEn/nameZh
@@ -215,11 +216,17 @@ defineExpose({ reload: load });
 </script>
 
 <template>
-  <section class="panel">
+  <section ref="root" class="panel side-panel">
     <header class="panel-head">
       <h2>{{ t('scopes.title') }}</h2>
-      <button class="link-btn" @click="editing = !editing">
-        {{ editing ? t('scopes.done') : t('scopes.edit') }}
+      <button
+        ref="trigger"
+        class="link-btn"
+        aria-haspopup="dialog"
+        :aria-expanded="String(open)"
+        @click="toggle"
+      >
+        {{ t('scopes.edit') }}
       </button>
     </header>
 
@@ -254,21 +261,46 @@ defineExpose({ reload: load });
           >
             <span class="scope-nav-name">{{ label(sub.scope) }}</span>
           </button>
-          <button
-            v-if="editing"
-            class="chip-x"
-            :title="t('scopes.unfollow')"
-            :aria-label="t('scopes.unfollowScope')"
-            @click="remove(sub)"
-          >
-            ×
-          </button>
         </div>
       </nav>
       <p v-else class="muted">{{ t('scopes.none') }}</p>
+    </template>
 
-      <!-- Management — collapsed unless editing -->
-      <template v-if="editing">
+    <!-- Management: opens left/down over the main column -->
+    <Transition name="side-popover">
+      <div
+        v-if="open"
+        ref="popover"
+        class="side-popover"
+        role="dialog"
+        tabindex="-1"
+        :aria-label="t('scopes.title')"
+        :style="{ maxHeight }"
+      >
+        <header class="panel-head">
+          <h2>{{ t('scopes.title') }}</h2>
+          <button class="link-btn" @click="close()">{{ t('scopes.done') }}</button>
+        </header>
+
+        <p v-if="error" class="error">{{ error }}</p>
+
+        <!-- Followed scopes, each with an unfollow button -->
+        <h3>{{ t('scopes.following') }}</h3>
+        <div v-if="subscriptions.length" class="chips">
+          <span v-for="sub in subscriptions" :key="sub.id" class="chip" :title="sub.scope.interests">
+            {{ label(sub.scope) }}
+            <button
+              class="chip-x"
+              :title="t('scopes.unfollow')"
+              :aria-label="t('scopes.unfollowScope')"
+              @click="remove(sub)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <p v-else class="muted">{{ t('scopes.none') }}</p>
+
         <div class="edit-meta">
           <span class="budget" :class="{ full: atAuthorCap }">
             {{ t('scopes.authored', { used: authored.used, max: authored.max }) }}
@@ -394,7 +426,7 @@ defineExpose({ reload: load });
             </div>
           </form>
         </div>
-      </template>
-    </template>
+      </div>
+    </Transition>
   </section>
 </template>
