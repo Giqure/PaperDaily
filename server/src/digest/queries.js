@@ -118,6 +118,27 @@ function s() {
         WHERE sp.daily_scope_id = @daily_scope_id
         ORDER BY sp.rank ASC
       `),
+
+      // Items stored by the keyword fallback (failed AI call) on/after a cutoff
+      // date, grouped by daily scope in rank order. Feeds the retry job.
+      fallbackScopePapers: db.prepare(`
+        SELECT sp.id, sp.daily_scope_id, sp.rank,
+               ds.digest_date, ds.name, ds.interests,
+               p.external_id, p.title, p.abstract, p.published_at
+        FROM scope_papers sp
+        JOIN daily_scopes ds ON ds.id = sp.daily_scope_id
+        JOIN papers p ON p.id = sp.paper_id
+        WHERE ds.digest_date >= @cutoff
+          AND substr(sp.zh_summary, 1, length(@prefix)) = @prefix
+        ORDER BY ds.digest_date, sp.daily_scope_id, sp.rank
+      `),
+      updateScopePaperEnrichment: db.prepare(`
+        UPDATE scope_papers SET
+          rank = @rank, tag = @tag, tldr = @tldr, position = @position,
+          zh_summary = @zh_summary, highlights = @highlights
+        WHERE id = @id
+      `),
+      deleteScopePaper: db.prepare('DELETE FROM scope_papers WHERE id = ?'),
     };
   }
   return stmts;
@@ -280,6 +301,62 @@ export function latestDigestForPush() {
 
   return { date, scopeResults };
 }
+
+/**
+ * Keyword-fallback items (zh_summary starts with `prefix`) on daily scopes dated
+ * on/after `cutoffDate`, grouped per daily scope:
+ * [{ dailyScopeId, date, name, interests, rows: [{ id, rank, paper }] }].
+ * `paper` uses the reporter's runtime field names (id / summary / published).
+ */
+export function fallbackItemsSince(cutoffDate, prefix) {
+  const groups = new Map();
+  for (const r of s().fallbackScopePapers.all({ cutoff: cutoffDate, prefix })) {
+    let group = groups.get(r.daily_scope_id);
+    if (!group) {
+      group = {
+        dailyScopeId: r.daily_scope_id,
+        date: r.digest_date,
+        name: r.name,
+        interests: r.interests ?? '',
+        rows: [],
+      };
+      groups.set(r.daily_scope_id, group);
+    }
+    group.rows.push({
+      id: r.id,
+      rank: r.rank,
+      paper: {
+        id: r.external_id,
+        title: r.title,
+        summary: r.abstract ?? '',
+        published: r.published_at ?? '',
+      },
+    });
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Update and delete scope_papers rows in one transaction. `updates`:
+ * [{ id, rank, enrichment }] overwrites the rank and AI fields ({ tag, tldr,
+ * position, zh_summary, highlights }); the code link is left as stored.
+ * `deleteIds` rows are removed from their daily scope (the papers themselves
+ * stay).
+ */
+export const updateScopePapers = db.transaction((updates, deleteIds = []) => {
+  for (const id of deleteIds) s().deleteScopePaper.run(id);
+  for (const { id, rank, enrichment: e } of updates) {
+    s().updateScopePaperEnrichment.run({
+      id,
+      rank,
+      tag: e.tag ?? null,
+      tldr: e.tldr ?? null,
+      position: e.position ?? null,
+      zh_summary: e.zh_summary ?? null,
+      highlights: e.highlights ? JSON.stringify(e.highlights) : null,
+    });
+  }
+});
 
 // Parse a JSON-array column, tolerating bad data (returns []).
 function safeJsonArray(raw) {

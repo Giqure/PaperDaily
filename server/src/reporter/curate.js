@@ -224,6 +224,23 @@ async function lookupCode(paper) {
   return '暂无';
 }
 
+// zh_summary of an item stored by the keyword fallback. The retry job finds
+// failed AI calls by this prefix, so keep the two in sync through this constant.
+export const FALLBACK_SUMMARY_PREFIX = '(未启用或未成功调用 AI 精选) ';
+
+/**
+ * Ask the AI endpoints to pick and rank up to scope.top_n of `candidates`.
+ * Returns [{ idx, tag, tldr, position, zh_summary, highlights }] ordered by
+ * importance (idx indexes into candidates), or null when the call failed.
+ */
+export async function curateWithAi(scope, candidates, cfg) {
+  const targetN = Math.min(scope.top_n, candidates.length);
+  if (!targetN) return null;
+  return callChatApi(cfg, buildCuratePrompt(scope, candidates), {
+    parse: (raw) => parseCurateResponse(raw, candidates, targetN),
+  });
+}
+
 /**
  * Curate candidates into ranked items for a scope. Uses the AI endpoint when
  * available, falling back to keyword tags. Returns the archive item shape:
@@ -234,9 +251,7 @@ export async function curate(scope, candidates, cfg) {
   let items = [];
 
   if (targetN) {
-    const curated = await callChatApi(cfg, buildCuratePrompt(scope, candidates), {
-      parse: (raw) => parseCurateResponse(raw, candidates, targetN),
-    });
+    const curated = await curateWithAi(scope, candidates, cfg);
     if (curated) {
       items = curated.map((c) => ({
         paper: candidates[c.idx],
@@ -249,14 +264,16 @@ export async function curate(scope, candidates, cfg) {
     }
   }
 
+  // Without AI there's no basis for picking, so keep every candidate (up to
+  // max_candidates). The retry job later narrows these down to top_n.
   if (!items.length) {
-    log(`范围[${scope.name}] 使用关键词兜底模式`);
-    items = candidates.slice(0, targetN).map((paper) => ({
+    log(`范围[${scope.name}] 使用关键词兜底模式, 保留全部 ${Math.min(candidates.length, scope.max_candidates)} 篇候选`);
+    items = candidates.slice(0, scope.max_candidates).map((paper) => ({
       paper,
       tag: keywordTag(`${paper.title} ${paper.summary}`),
       tldr: '',
       position: '',
-      zh_summary: '(未启用或未成功调用 AI 精选) ' + (paper.summary || '').slice(0, 500),
+      zh_summary: FALLBACK_SUMMARY_PREFIX + (paper.summary || '').slice(0, 500),
       highlights: [],
     }));
   }

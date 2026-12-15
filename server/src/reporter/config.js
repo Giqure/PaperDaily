@@ -80,6 +80,11 @@ export function reporterConfig() {
     // runs only generate/store the digest and all notifications fire at these
     // times (delivering the latest digest day). Unset = push inline at report time.
     pushTime: str('REPORTER_PUSH_TIME', ''),
+    // Optional retry time(s), same format. At each, items whose AI curation
+    // failed (stored by the keyword fallback) in the last retryDays days, today
+    // included, get one more AI call. Unset = no retry job.
+    retryTime: str('REPORTER_RETRY_TIME', ''),
+    retryDays: Math.max(1, num('REPORTER_RETRY_DAYS', 3)),
 
     // OpenAI-compatible curation endpoints. Without any key the reporter falls
     // back to keyword tagging (no AI summaries), matching the Python behavior.
@@ -95,7 +100,7 @@ export function reporterConfig() {
     // interests, so these globals fill in everything the per-day snapshot needs.
     topN: num('REPORTER_TOP_N', 10),
     pushN: num('REPORTER_PUSH_N', 2),
-    maxCandidates: num('REPORTER_MAX_CANDIDATES', 30),
+    maxCandidates: num('REPORTER_MAX_CANDIDATES', 50),
     sameDayOnly: bool('REPORTER_SAME_DAY_ONLY', true),
     lookbackDays: num('REPORTER_LOOKBACK_DAYS', 3),
     dedupDays: num('REPORTER_DEDUP_DAYS', 7),

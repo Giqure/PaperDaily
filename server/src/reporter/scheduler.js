@@ -12,8 +12,10 @@
 // Reporting: the first run of a day builds the digest; later runs append only
 // newly-found papers. Pushing: when REPORTER_PUSH_TIME is set, report runs only
 // store the digest and notifications fire at push time instead (see reporter.js).
+// Retrying: at each REPORTER_RETRY_TIME, items whose AI curation failed get one
+// more AI call (runRetry); like push, it queues behind an in-progress job.
 
-import { runReporter, runPush } from './reporter.js';
+import { runReporter, runPush, runRetry } from './reporter.js';
 import { parseDailyTimes } from './schedule-times.js';
 
 const log = (...parts) => console.log('[reporter:scheduler]', ...parts);
@@ -49,6 +51,7 @@ export function startScheduler(cfg) {
   // Parsed once: empty when REPORTER_PUSH_TIME is unset or has no valid time, in
   // which case push runs inline at report time (see reporter.js / pushConfigured).
   const pushTimes = parseDailyTimes(cfg.pushTime, 'REPORTER_PUSH_TIME');
+  const retryTimes = parseDailyTimes(cfg.retryTime, 'REPORTER_RETRY_TIME');
 
   // Shared guard so report and push jobs never overlap. `running` is the busy
   // flag; `runningPromise` resolves when the current job finishes, letting a
@@ -95,6 +98,14 @@ export function startScheduler(cfg) {
       log(`定时推送完成 (${label}): ${res.date ?? '无日报'}`);
     }).catch((err) => log(`定时推送失败 (${label}):`, err?.stack || err?.message || err));
 
+  // Waits out an in-progress job like push, so a retry set shortly after a
+  // report time still runs (and sees that report's failures).
+  const runRetryJob = (label) =>
+    runGuarded('wait', label, async () => {
+      const res = await runRetry(cfg);
+      log(`定时重试完成 (${label}): ${res.scopes} 个范围, 成功 ${res.fixed}/${res.retried} 篇`);
+    }).catch((err) => log(`定时重试失败 (${label}):`, err?.stack || err?.message || err));
+
   // Each time re-arms itself after firing, staying aligned to the wall clock.
   const arm = (kind, { label, minutes }, job) => {
     const wait = msUntilNext(minutes);
@@ -117,6 +128,11 @@ export function startScheduler(cfg) {
     for (const time of pushTimes) arm('推送', time, runPushJob);
   } else {
     log('未配置 REPORTER_PUSH_TIME, 推送在报告完成后内联进行');
+  }
+
+  if (retryTimes.length) {
+    log(`已安排 ${retryTimes.length} 个 AI 重试时间: ${retryTimes.map((t) => t.label).join(', ')}`);
+    for (const time of retryTimes) arm('重试', time, runRetryJob);
   }
 
   return () => {

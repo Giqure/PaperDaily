@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fetchQuery, parseAtom } from './arxiv.js';
-import { curate } from './curate.js';
+import { curate, curateWithAi, FALLBACK_SUMMARY_PREFIX } from './curate.js';
 import { scopeWithDefaults } from './config.js';
 import { pushToUsers } from './push.js';
 import { scopesWithSubscribers } from '../subscriptions/queries.js';
@@ -14,6 +14,8 @@ import {
   recentArchivedExternalIds,
   dayHasDigest,
   latestDigestForPush,
+  fallbackItemsSince,
+  updateScopePapers,
 } from '../digest/queries.js';
 import { parseDailyTimes } from './schedule-times.js';
 
@@ -222,4 +224,61 @@ export async function runPush(cfg) {
     log('推送阶段异常 (忽略):', err?.message || err);
   }
   return { date, pushed: true };
+}
+
+/**
+ * Retry AI curation for items stored by the keyword fallback in the last
+ * cfg.retryDays days (today included). Each daily scope's fallback items are
+ * sent to the AI once, as one batch, to pick the top cfg.topN. On success the
+ * picks get AI enrichment and are ranked in the AI's order within the rank
+ * slots the fallback items held; the rest are removed from that day's digest.
+ * Does not push. Returns { scopes, retried, fixed } counts (fixed = picks).
+ */
+export async function runRetry(cfg) {
+  if (!cfg.openaiEndpoints.length) {
+    log('重试: 未配置 OPENAI_API_KEY, 跳过');
+    return { scopes: 0, retried: 0, fixed: 0 };
+  }
+  const cutoff = cutoffDateStr(Math.max(1, cfg.retryDays) - 1);
+  const groups = fallbackItemsSince(cutoff, FALLBACK_SUMMARY_PREFIX);
+  const retried = groups.reduce((n, g) => n + g.rows.length, 0);
+  if (!groups.length) {
+    log(`重试: ${cutoff} 起没有 AI 调用失败的条目`);
+    return { scopes: 0, retried: 0, fixed: 0 };
+  }
+  log(`重试: ${cutoff} 起共 ${groups.length} 个范围, ${retried} 篇 AI 调用失败的条目`);
+
+  const fixedCounts = await mapWithConcurrency(groups, cfg.openaiConcurrency, async (group) => {
+    const candidates = group.rows.map((r) => r.paper);
+    const scope = {
+      name: group.name,
+      interests: group.interests,
+      top_n: Math.max(1, cfg.topN),
+      max_candidates: candidates.length,
+    };
+    const curated = await curateWithAi(scope, candidates, cfg);
+    if (!curated) {
+      log(`重试: 范围[${group.name}] @${group.date} 仍然失败`);
+      return 0;
+    }
+
+    // The AI's picks take the lowest rank slots in its order; every other
+    // fallback row is dropped, as if the original AI call had succeeded.
+    const slots = group.rows.map((r) => r.rank).sort((a, b) => a - b);
+    const picked = new Set(curated.map((c) => c.idx));
+    const updates = curated.map((c, i) => ({
+      id: group.rows[c.idx].id,
+      rank: slots[i],
+      enrichment: c,
+    }));
+    const deleteIds = group.rows.filter((_, i) => !picked.has(i)).map((r) => r.id);
+    updateScopePapers(updates, deleteIds);
+    log(
+      `重试: 范围[${group.name}] @${group.date} 成功, 从 ${group.rows.length} 篇中精选 ${curated.length} 篇, 删除 ${deleteIds.length} 篇`
+    );
+    return curated.length;
+  });
+
+  const fixed = fixedCounts.reduce((n, c) => n + c, 0);
+  return { scopes: groups.length, retried, fixed };
 }
