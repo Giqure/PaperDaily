@@ -163,7 +163,13 @@ async function loadAll() {
   } catch (err) {
     if (gen === allGen) error.value = err.message;
   } finally {
-    if (gen === allGen) loadingAll.value = false;
+    if (gen === allGen) {
+      loadingAll.value = false;
+      // The sentinel stays mounted across a refresh, so re-observe to pick up
+      // a new list too short to fill the viewport.
+      await nextTick();
+      observeSentinel();
+    }
   }
 }
 
@@ -195,16 +201,15 @@ async function loadMoreAll() {
 }
 
 // Sidebar filter for the archive (the full new selection). Any change starts
-// over from the newest page.
+// over from the newest page. The current list stays on screen (dimmed) until
+// the new one arrives, and the scroll position is left alone, so the page
+// doesn't collapse to a loading line or jump to the top.
 function filterAll(scopeIds) {
   const same =
     scopeIds.length === allScopeIds.value.length &&
     scopeIds.every((id) => allScopeIds.value.includes(id));
   if (same) return;
   allScopeIds.value = scopeIds;
-  all.value = [];
-  allNext.value = null;
-  window.scrollTo({ top: 0 });
   loadAll();
 }
 
@@ -403,8 +408,13 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- All papers (full archive, grouped by digest date) -->
-        <div v-show="tab === 'all'">
-          <div v-if="loadingAll" class="muted">{{ t('space.loadingPapers') }}</div>
+        <div
+          v-show="tab === 'all'"
+          class="all-list"
+          :class="{ refreshing: loadingAll && all.length > 0 }"
+          :aria-busy="loadingAll ? 'true' : undefined"
+        >
+          <div v-if="loadingAll && !all.length" class="muted">{{ t('space.loadingPapers') }}</div>
           <template v-else>
             <p v-if="!dailyScopes.length" class="muted">
               {{ t('space.noScopesAll') }}
@@ -485,6 +495,24 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+
+/* While a filter change reloads the archive, the previous list stays in place
+   and dims. The delay keeps fast responses from flickering. */
+.all-list {
+  transition: opacity 0.2s ease;
+}
+
+.all-list.refreshing {
+  opacity: 0.45;
+  transition-delay: 0.12s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .all-list,
+  .all-list.refreshing {
+    transition: none;
+  }
 }
 
 .list-footer {
