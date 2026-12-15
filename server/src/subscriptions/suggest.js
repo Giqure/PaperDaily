@@ -11,10 +11,6 @@
 import { callChatApi } from '../reporter/curate.js';
 import { reporterConfig } from '../reporter/config.js';
 
-// Field generation is a short, structured task — use a small fast model
-// regardless of the (possibly larger) curation model the reporter is set to.
-const SUGGEST_MODEL = 'gpt-5.4-mini';
-
 // Flatten untrusted text into a single safe line: collapse whitespace and cap
 // length. The scope name is user-supplied, so it's interpolated as data — it
 // must not break out of its line to inject fake instructions.
@@ -79,13 +75,11 @@ function parseSuggestResponse(raw) {
  */
 export async function suggestScopeFields(name) {
   const cfg = reporterConfig();
-  if (!cfg.openaiApiKey) return null;
+  if (!cfg.openaiEndpoints.length) return null;
 
-  // Override the curation model with the small fast model for this task.
-  const raw = await callChatApi(
-    { ...cfg, openaiModel: SUGGEST_MODEL },
-    buildSuggestPrompt(name)
-  );
-  if (!raw) return null;
-  return parseSuggestResponse(raw);
+  // Use each endpoint's suggestion model instead of its curation model.
+  return callChatApi(cfg, buildSuggestPrompt(name), {
+    parse: parseSuggestResponse,
+    model: (endpoint) => endpoint.suggestModel,
+  });
 }

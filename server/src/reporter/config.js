@@ -25,6 +25,48 @@ function str(name, fallback) {
   return raw == null || raw.trim() === '' ? fallback : raw.trim();
 }
 
+const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+const DEFAULT_MODEL = 'gpt-4o-mini';
+// Scope suggestion is a short, structured task, so the unnumbered endpoint keeps
+// using this small fast model unless OPENAI_SUGGEST_MODEL says otherwise.
+const DEFAULT_SUGGEST_MODEL = 'gpt-5.4-mini';
+
+// OpenAI-compatible endpoints, tried in order on failure. The unnumbered
+// OPENAI_* set comes first, then OPENAI_<n>_* sets in ascending <n>. An
+// endpoint is only included when its API key is set.
+function openaiEndpoints() {
+  const endpoints = [];
+  const apiKey = str('OPENAI_API_KEY', '');
+  if (apiKey) {
+    endpoints.push({
+      label: 'OPENAI',
+      apiKey,
+      baseUrl: str('OPENAI_BASE_URL', DEFAULT_BASE_URL),
+      model: str('OPENAI_MODEL', DEFAULT_MODEL),
+      suggestModel: str('OPENAI_SUGGEST_MODEL', DEFAULT_SUGGEST_MODEL),
+    });
+  }
+
+  const numbers = Object.keys(process.env)
+    .map((key) => key.match(/^OPENAI_(\d+)_API_KEY$/)?.[1])
+    .filter(Boolean)
+    .sort((a, b) => Number(a) - Number(b));
+  for (const n of numbers) {
+    const prefix = `OPENAI_${n}_`;
+    const key = str(prefix + 'API_KEY', '');
+    if (!key) continue;
+    const model = str(prefix + 'MODEL', DEFAULT_MODEL);
+    endpoints.push({
+      label: `OPENAI_${n}`,
+      apiKey: key,
+      baseUrl: str(prefix + 'BASE_URL', DEFAULT_BASE_URL),
+      model,
+      suggestModel: str(prefix + 'SUGGEST_MODEL', model),
+    });
+  }
+  return endpoints;
+}
+
 export function reporterConfig() {
   return {
     // Scheduling. Disabled by default — the server only arms the daily timer
@@ -39,12 +81,11 @@ export function reporterConfig() {
     // times (delivering the latest digest day). Unset = push inline at report time.
     pushTime: str('REPORTER_PUSH_TIME', ''),
 
-    // OpenAI-compatible curation endpoint. Without a key the reporter falls
+    // OpenAI-compatible curation endpoints. Without any key the reporter falls
     // back to keyword tagging (no AI summaries), matching the Python behavior.
-    openaiApiKey: str('OPENAI_API_KEY', ''),
-    openaiBaseUrl: str('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
-    openaiModel: str('OPENAI_MODEL', 'gpt-4o-mini'),
+    openaiEndpoints: openaiEndpoints(),
     apiMaxTokens: num('OPENAI_MAX_TOKENS', 8000),
+    // Rounds over the endpoint list. Each round tries every endpoint once.
     apiRetries: num('OPENAI_RETRIES', 3),
     // Max curation requests in flight at once. Scopes are curated concurrently
     // up to this bound; arXiv fetching stays serial regardless.

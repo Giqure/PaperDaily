@@ -67,53 +67,77 @@ function buildCuratePrompt(scope, candidates) {
   );
 }
 
-export async function callChatApi(cfg, prompt) {
-  const apiKey = cfg.openaiApiKey;
-  if (!apiKey) {
-    log('未配置 OPENAI_API_KEY, 跳过 AI 精选');
+// One request to one endpoint. Returns the message text, or null on any
+// HTTP/network/timeout error.
+async function requestEndpoint(endpoint, model, prompt, maxTokens) {
+  const url = apiUrl(endpoint.baseUrl, '/v1/chat/completions');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 240_000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { Authorization: 'Bearer ' + endpoint.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      log(`[${endpoint.label}] API HTTP错误:`, res.status, detail.slice(0, 500));
+      return null;
+    }
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content ?? '';
+    if (Array.isArray(content)) {
+      return content
+        .map((part) =>
+          typeof part === 'object' && part ? String(part.text ?? part.content ?? '') : String(part)
+        )
+        .join('');
+    }
+    return String(content);
+  } catch (err) {
+    log(`[${endpoint.label}] API 调用失败:`, err.message);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Call the configured OpenAI-compatible endpoints with failover. Each round
+ * tries every endpoint once, in order; a failed request or an unparseable
+ * response moves on to the next endpoint. Up to cfg.apiRetries rounds, 5s apart.
+ *
+ * opts.parse(raw) turns the model text into a result, or null when unusable
+ * (which counts as a failure). Defaults to returning the raw text.
+ * opts.model(endpoint) picks the model name per endpoint. Defaults to
+ * endpoint.model.
+ */
+export async function callChatApi(cfg, prompt, opts = {}) {
+  const endpoints = cfg.openaiEndpoints ?? [];
+  if (!endpoints.length) {
+    log('未配置 OPENAI_API_KEY, 跳过 AI 调用');
     return null;
   }
+  const parse = opts.parse ?? ((raw) => raw);
+  const pickModel = opts.model ?? ((endpoint) => endpoint.model);
 
-  const url = apiUrl(cfg.openaiBaseUrl, '/v1/chat/completions');
-  const body = JSON.stringify({
-    model: cfg.openaiModel,
-    max_tokens: cfg.apiMaxTokens,
-    messages: [{ role: 'user', content: prompt }],
-  });
-
-  const attempts = Math.max(1, cfg.apiRetries);
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 240_000);
-    try {
-      log(`调用 OpenAI-compatible API (${cfg.openaiModel}, 第${attempt}/${attempts}次)...`);
-      const res = await fetch(url, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-        body,
-      });
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        log('API HTTP错误:', res.status, detail.slice(0, 500));
-      } else {
-        const data = await res.json();
-        const content = data?.choices?.[0]?.message?.content ?? '';
-        if (Array.isArray(content)) {
-          return content
-            .map((part) =>
-              typeof part === 'object' && part ? String(part.text ?? part.content ?? '') : String(part)
-            )
-            .join('');
-        }
-        return String(content);
-      }
-    } catch (err) {
-      log('API 调用失败:', err.message);
-    } finally {
-      clearTimeout(timer);
+  const rounds = Math.max(1, cfg.apiRetries);
+  for (let round = 1; round <= rounds; round++) {
+    for (const endpoint of endpoints) {
+      const model = pickModel(endpoint);
+      log(`调用 OpenAI-compatible API [${endpoint.label}] (${model}, 第${round}/${rounds}轮)...`);
+      const raw = await requestEndpoint(endpoint, model, prompt, cfg.apiMaxTokens);
+      if (raw == null) continue;
+      const result = parse(raw);
+      if (result != null) return result;
+      log(`[${endpoint.label}] 模型输出不可用, 尝试下一个端点`);
     }
-    if (attempt < attempts) await sleep(5000);
+    if (round < rounds) await sleep(5000);
   }
   return null;
 }
@@ -210,8 +234,9 @@ export async function curate(scope, candidates, cfg) {
   let items = [];
 
   if (targetN) {
-    const raw = await callChatApi(cfg, buildCuratePrompt(scope, candidates));
-    const curated = raw ? parseCurateResponse(raw, candidates, targetN) : null;
+    const curated = await callChatApi(cfg, buildCuratePrompt(scope, candidates), {
+      parse: (raw) => parseCurateResponse(raw, candidates, targetN),
+    });
     if (curated) {
       items = curated.map((c) => ({
         paper: candidates[c.idx],
