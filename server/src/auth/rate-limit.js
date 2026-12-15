@@ -1,4 +1,4 @@
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 
 /**
  * Limiter for login attempts. Keyed by client IP. Counts only failed attempts
@@ -64,7 +64,7 @@ export const emailConfirmLimiter = rateLimit({
   limit: 5, // 5 confirmation emails per hour per user
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  keyGenerator: (req) => String(req.user?.id ?? req.ip),
+  keyGenerator: (req) => String(req.user?.id ?? ipKeyGenerator(req.ip)),
   message: { error: 'Too many confirmation emails requested. Try again later.' },
 });
 
@@ -107,7 +107,7 @@ export const aiSuggestLimiter = rateLimit({
   limit: 20, // 20 suggestions per window per user
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  keyGenerator: (req) => String(req.user?.id ?? req.ip),
+  keyGenerator: (req) => String(req.user?.id ?? ipKeyGenerator(req.ip)),
   message: { error: 'Too many suggestion requests. Try again shortly.' },
 });
 
@@ -123,6 +123,6 @@ export const reportGenerateLimiter = rateLimit({
   limit: 20, // 20 report triggers per hour per user
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  keyGenerator: (req) => String(req.user?.id ?? req.ip),
+  keyGenerator: (req) => String(req.user?.id ?? ipKeyGenerator(req.ip)),
   message: { error: 'Too many report requests. Try again later.' },
 });

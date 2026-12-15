@@ -133,11 +133,14 @@ app.get('/api/welcome', (req, res) => {
 // Serve built client in production
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
 app.use(express.static(clientDist));
-app.get('*', (req, res) => {
+app.get('/{*splat}', (req, res) => {
   res.sendFile(path.join(clientDist, 'index.html'));
 });
 
-const server = app.listen(PORT, () => {
+// Express 5 also calls this on a listen error; the 'error' handler below
+// reports those.
+const server = app.listen(PORT, (err) => {
+  if (err) return;
   console.log(`PaperDaily API running at http://localhost:${PORT}`);
 });
 
