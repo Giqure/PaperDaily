@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "reporter": "node src/scripts/run-reporter.js"
+    "reporter": "node src/scripts/run-reporter.js",
+    "retry": "node src/scripts/run-retry.js"
   },
   "dependencies": {
     "better-sqlite3": "13.2.0",
