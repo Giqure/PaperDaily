@@ -60,7 +60,10 @@ function s() {
       // browsable. The same paper can appear once per date it was digested, so
       // we group by (paper, date) rather than paper alone. Enrichment is taken
       // from the best-ranked scope_papers row for that paper on that date.
-      // Dismissed papers are excluded.
+      // Dismissed papers are excluded. @scope_ids (JSON array, or NULL for all)
+      // only decides which papers appear: a paper is kept when it's under any
+      // of those scopes that date. Its card data (rank, enrichment, scope
+      // names) is the same as without the filter.
       allByScope: db.prepare(`
         SELECT p.id, p.external_id, p.title, p.abstract, p.authors, p.url,
                p.pdf_url, p.published_at, p.created_at,
@@ -89,10 +92,27 @@ function s() {
         JOIN subscriptions sub ON sub.scope_id = ds.scope_id AND sub.user_id = @user_id
         JOIN papers p ON p.id = spr.paper_id
         LEFT JOIN user_papers up ON up.paper_id = p.id AND up.user_id = @user_id
-        WHERE (up.state IS NULL OR up.state <> 'dismissed')
+        WHERE ds.digest_date BETWEEN @from AND @to
+          AND (up.state IS NULL OR up.state <> 'dismissed')
         GROUP BY p.id, ds.digest_date
+        HAVING @scope_ids IS NULL
+            OR MAX(ds.scope_id IN (SELECT value FROM json_each(@scope_ids))) = 1
         ORDER BY ds.digest_date DESC, rank ASC,
                  COALESCE(p.published_at, p.created_at) DESC, p.id DESC
+      `),
+      // Archive paging: the newest digest dates before @before (NULL = no bound)
+      // that have at least one non-dismissed paper under the user's scopes
+      // (only the scopes in @scope_ids when set).
+      allDates: db.prepare(`
+        SELECT DISTINCT ds.digest_date AS d
+        FROM scope_papers spr
+        JOIN daily_scopes ds ON ds.id = spr.daily_scope_id
+        JOIN subscriptions sub ON sub.scope_id = ds.scope_id AND sub.user_id = @user_id
+        LEFT JOIN user_papers up ON up.paper_id = spr.paper_id AND up.user_id = @user_id
+        WHERE (@before IS NULL OR ds.digest_date < @before)
+          AND (@scope_ids IS NULL OR ds.scope_id IN (SELECT value FROM json_each(@scope_ids)))
+          AND (up.state IS NULL OR up.state <> 'dismissed')
+        ORDER BY d DESC
         LIMIT @limit
       `),
 
@@ -170,12 +190,31 @@ export function listSaved(userId, limit = 100) {
 }
 
 /**
- * Full archive for a user: curated papers under the scopes they follow across
- * every digest date, newest date first. Lets users browse past digests, not
- * just the latest one. Empty if the user follows no scopes.
+ * One page of the full archive for a user: curated papers under the scopes they
+ * follow, for the `days` newest digest dates strictly before `before`
+ * ('YYYY-MM-DD', or null for the newest). Pages always hold whole dates, so a
+ * date's papers never split across pages. `scopeIds` (optional, non-empty
+ * array) keeps only papers under any of those followed scopes; unfollowed ids
+ * match nothing. Card data is unaffected by the filter. Returns
+ * { papers, nextBefore }, where nextBefore is the cursor for the next page
+ * (null when there are no older dates). Empty if the user follows no scopes.
  */
-export function allForUser(userId, limit = 500) {
-  return s().allByScope.all({ user_id: userId, limit }).map(toPublic);
+export function allForUser(userId, { before = null, days = 3, scopeIds = null } = {}) {
+  const scope_ids = scopeIds?.length ? JSON.stringify(scopeIds) : null;
+  const dates = s()
+    .allDates.all({ user_id: userId, before, scope_ids, limit: days + 1 })
+    .map((r) => r.d);
+  const page = dates.slice(0, days);
+  if (!page.length) return { papers: [], nextBefore: null };
+  const papers = s()
+    .allByScope.all({
+      user_id: userId,
+      scope_ids,
+      from: page[page.length - 1],
+      to: page[0],
+    })
+    .map(toPublic);
+  return { papers, nextBefore: dates.length > days ? page[page.length - 1] : null };
 }
 
 export function setPaperState(userId, paperId, state) {

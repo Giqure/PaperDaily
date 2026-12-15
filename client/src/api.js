@@ -57,7 +57,17 @@ export const subscriptionsApi = {
 
 export const papersApi = {
   daily: () => request('/papers/daily'),
-  all: () => request('/papers/all'),
+  // One page of the archive; pass the previous page's nextBefore to go older.
+  // `days` = digest dates per page (server default when omitted); `scopeIds`
+  // keeps only papers under any of those followed scopes (empty = all).
+  all: ({ before, days, scopeIds } = {}) => {
+    const params = new URLSearchParams();
+    if (before) params.set('before', before);
+    if (days) params.set('days', String(days));
+    if (scopeIds?.length) params.set('scopeIds', scopeIds.join(','));
+    const qs = params.toString();
+    return request(qs ? `/papers/all?${qs}` : '/papers/all');
+  },
   saved: () => request('/papers/saved'),
   setState: (id, state) =>
     request(`/papers/${id}/state`, { method: 'PUT', body: { state } }),

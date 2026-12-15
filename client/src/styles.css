@@ -390,8 +390,8 @@ button.ghost:hover:not(:disabled) {
   opacity: 0.7;
 }
 
-/* Plain list (All papers tab): a clean scope list, not a nav. No active rail,
-   no click-to-scroll affordances. */
+/* Plain list (Saved tab): a clean scope list, not a nav or filter. No active
+   rail, no click affordances. */
 .scope-nav.plain .scope-nav-link {
   cursor: default;
 }

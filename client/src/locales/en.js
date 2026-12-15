@@ -79,6 +79,11 @@ export default {
     noPapersToday: 'No papers under your scopes right now. Check back tomorrow.',
     noScopesAll: 'Follow some scopes in the sidebar to see your papers.',
     noPapersAll: 'No papers under your scopes yet.',
+    noPapersScope: 'No papers under the selected scopes yet.',
+    loadingMore: 'Loading older papers…',
+    noMoreAll: 'No older papers.',
+    loadMoreFailed: 'Failed to load: {error}',
+    retry: 'Retry',
     noSaved: 'No saved papers yet.',
   },
   scopes: {

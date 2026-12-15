@@ -25,6 +25,20 @@ const loadingAll = ref(false);
 const loadingSaved = ref(false);
 const error = ref('');
 
+// Infinite scroll for the archive. The server pages by whole digest dates;
+// allNext is the cursor for the next (older) page, null once the last page is in.
+const allNext = ref(null);
+const loadingMore = ref(false);
+const moreError = ref('');
+const allSentinel = ref(null);
+let allGen = 0; // bumped on a fresh first-page load so stale page results are dropped
+// The first page uses the server default (3 dates); each scroll load adds one.
+const MORE_DAYS = 1;
+// Archive scope filter, toggled in the sidebar: followed scope ids (any-of);
+// empty shows every followed scope.
+const allScopeIds = ref([]);
+let moreObserver = null;
+
 // Scrollspy: the scope section currently nearest the top of the viewport.
 const activeScope = ref('');
 let observer = null;
@@ -137,17 +151,91 @@ async function loadSaved() {
 }
 
 async function loadAll() {
+  const gen = ++allGen;
   loadingAll.value = true;
   error.value = '';
+  moreError.value = '';
   try {
-    const res = await papersApi.all();
+    const res = await papersApi.all({ scopeIds: allScopeIds.value });
+    if (gen !== allGen) return;
     all.value = res.papers;
+    allNext.value = res.nextBefore ?? null;
   } catch (err) {
-    error.value = err.message;
+    if (gen === allGen) error.value = err.message;
   } finally {
-    loadingAll.value = false;
+    if (gen === allGen) loadingAll.value = false;
   }
 }
+
+// Append the next older page. Triggered by the sentinel below the list; stops
+// on error until the user retries, so a failing request isn't hammered.
+async function loadMoreAll() {
+  if (tab.value !== 'all' || loadingAll.value || loadingMore.value) return;
+  if (allNext.value === null || moreError.value) return;
+  const gen = allGen;
+  loadingMore.value = true;
+  try {
+    const res = await papersApi.all({
+      before: allNext.value,
+      days: MORE_DAYS,
+      scopeIds: allScopeIds.value,
+    });
+    if (gen !== allGen) return;
+    all.value = all.value.concat(res.papers);
+    allNext.value = res.nextBefore ?? null;
+  } catch (err) {
+    if (gen === allGen) moreError.value = err.message;
+  } finally {
+    loadingMore.value = false;
+    // Re-observing fires a fresh callback, so a page too short to push the
+    // sentinel off-screen immediately loads the next one.
+    await nextTick();
+    observeSentinel();
+  }
+}
+
+// Sidebar filter for the archive (the full new selection). Any change starts
+// over from the newest page.
+function filterAll(scopeIds) {
+  const same =
+    scopeIds.length === allScopeIds.value.length &&
+    scopeIds.every((id) => allScopeIds.value.includes(id));
+  if (same) return;
+  allScopeIds.value = scopeIds;
+  all.value = [];
+  allNext.value = null;
+  window.scrollTo({ top: 0 });
+  loadAll();
+}
+
+// Follow/unfollow/author in the sidebar: refresh the daily feed, and the archive
+// if it has been opened, so both reflect the new subscriptions.
+function onScopesChanged() {
+  loadDaily();
+  if (all.value.length || allScopeIds.value.length) loadAll();
+}
+
+function retryMoreAll() {
+  moreError.value = '';
+  loadMoreAll();
+}
+
+// Watch the sentinel at the end of the archive list; start loading when it
+// comes within ~2400px of the viewport bottom.
+function observeSentinel() {
+  moreObserver?.disconnect();
+  moreObserver = null;
+  if (!allSentinel.value) return;
+  moreObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) loadMoreAll();
+    },
+    { rootMargin: '0px 0px 2400px 0px' }
+  );
+  moreObserver.observe(allSentinel.value);
+}
+
+watch(allSentinel, observeSentinel);
 
 async function save(paper) {
   try {
@@ -243,7 +331,10 @@ onMounted(async () => {
   setupObserver();
 });
 
-onBeforeUnmount(() => observer?.disconnect());
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  moreObserver?.disconnect();
+});
 </script>
 
 <template>
@@ -319,7 +410,7 @@ onBeforeUnmount(() => observer?.disconnect());
               {{ t('space.noScopesAll') }}
             </p>
             <p v-else-if="!all.length" class="muted">
-              {{ t('space.noPapersAll') }}
+              {{ allScopeIds.length ? t('space.noPapersScope') : t('space.noPapersAll') }}
             </p>
             <template v-else>
               <section
@@ -341,6 +432,14 @@ onBeforeUnmount(() => observer?.disconnect());
                   />
                 </div>
               </section>
+              <div ref="allSentinel" class="muted list-footer">
+                <template v-if="moreError">
+                  {{ t('space.loadMoreFailed', { error: moreError }) }}
+                  <button class="ghost" @click="retryMoreAll">{{ t('space.retry') }}</button>
+                </template>
+                <template v-else-if="loadingMore">{{ t('space.loadingMore') }}</template>
+                <template v-else-if="allNext === null">{{ t('space.noMoreAll') }}</template>
+              </div>
             </template>
           </template>
         </div>
@@ -369,8 +468,11 @@ onBeforeUnmount(() => observer?.disconnect());
           :active-scope="activeScope"
           :scopes-with-papers="scopesWithPapers"
           :nav-enabled="tab === 'daily'"
-          @changed="loadDaily"
+          :filter-enabled="tab === 'all'"
+          :filter-scope-ids="allScopeIds"
+          @changed="onScopesChanged"
           @navigate="scrollToScope"
+          @filter="filterAll"
         />
         <PushSettings />
       </aside>
@@ -383,5 +485,14 @@ onBeforeUnmount(() => observer?.disconnect());
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+
+.list-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.5rem;
+  padding: 1rem 0;
 }
 </style>

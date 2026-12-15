@@ -16,8 +16,13 @@ const router = Router();
 const VALID_STATES = new Set(['saved', 'dismissed']);
 const DEFAULT_DAILY_LIMIT = 50;
 const MAX_DAILY_LIMIT = 100;
-const DEFAULT_ALL_LIMIT = 500;
-const MAX_ALL_LIMIT = 1000;
+// Archive paging is by digest date: each page holds this many whole dates.
+const DEFAULT_ALL_DAYS = 3;
+const MAX_ALL_DAYS = 14;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Upper bound on scope ids in one archive filter. Well above any real follow
+// count; just keeps the query bounded.
+const MAX_FILTER_SCOPES = 50;
 
 router.use(requireAuth);
 
@@ -39,15 +44,37 @@ router.get('/saved', (req, res) => {
 });
 
 /**
- * GET /api/papers/all — the full archive: curated papers under the user's
- * followed scopes across every digest date, newest first. Each item carries the
- * digestDate it belongs to so the client can group by date.
+ * GET /api/papers/all — the full archive, one page at a time: curated papers
+ * under the user's followed scopes, newest digest date first. Each item carries
+ * the digestDate it belongs to so the client can group by date.
+ * Query: before (YYYY-MM-DD, optional) — only dates older than this; pass the
+ * previous response's nextBefore to get the next page. days (optional) — dates
+ * per page. scopeIds (optional) — comma-separated followed scope ids; only
+ * papers under any of them are listed.
+ * Response: { papers, scopes, nextBefore } (nextBefore null = last page).
  */
 router.get('/all', (req, res) => {
-  const limit = clampLimit(req.query.limit, DEFAULT_ALL_LIMIT, MAX_ALL_LIMIT);
-  const papers = allForUser(req.user.id, limit);
+  const before = req.query.before;
+  if (before != null && (typeof before !== 'string' || !DATE_RE.test(before))) {
+    return res.status(400).json({ error: 'before must be a YYYY-MM-DD date.' });
+  }
+  let scopeIds = null;
+  if (req.query.scopeIds != null) {
+    scopeIds = parseIdList(req.query.scopeIds);
+    if (!scopeIds) {
+      return res.status(400).json({
+        error: `scopeIds must be 1-${MAX_FILTER_SCOPES} comma-separated positive integers.`,
+      });
+    }
+  }
+  const days = clampLimit(req.query.days, DEFAULT_ALL_DAYS, MAX_ALL_DAYS);
+  const { papers, nextBefore } = allForUser(req.user.id, {
+    before: before ?? null,
+    days,
+    scopeIds,
+  });
   const scopes = listSubscriptions(req.user.id).map((sub) => scopeRef(sub.scope));
-  res.json({ papers, scopes });
+  res.json({ papers, scopes, nextBefore });
 });
 
 /**
@@ -78,6 +105,22 @@ router.put('/:id/state', writeLimiter, (req, res) => {
   }
   res.json({ id, state });
 });
+
+// Parse "1,2,3" into unique positive integer ids, or null when malformed,
+// empty, or longer than MAX_FILTER_SCOPES.
+function parseIdList(raw) {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split(',');
+  if (!parts.length || parts.length > MAX_FILTER_SCOPES) return null;
+  const ids = new Set();
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const id = Number(part);
+    if (!Number.isSafeInteger(id) || id < 1) return null;
+    ids.add(id);
+  }
+  return [...ids];
+}
 
 // Parse and clamp a limit query param to [1, max], falling back to a default.
 function clampLimit(raw, fallback, max) {

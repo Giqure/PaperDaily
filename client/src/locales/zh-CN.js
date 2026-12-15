@@ -78,6 +78,11 @@ export default {
     noPapersToday: '当前关注的方向暂无论文，明天再来看看吧。',
     noScopesAll: '在侧边栏关注一些方向，即可查看论文。',
     noPapersAll: '关注的方向暂无论文。',
+    noPapersScope: '所选方向暂无论文。',
+    loadingMore: '加载更早的论文…',
+    noMoreAll: '没有更早的论文了。',
+    loadMoreFailed: '加载失败：{error}',
+    retry: '重试',
     noSaved: '还没有收藏的论文。',
   },
   scopes: {

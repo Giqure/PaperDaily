@@ -15,12 +15,18 @@ const props = defineProps({
   activeScope: { type: String, default: '' },
   // Set of scope names that have papers today — others are dimmed.
   scopesWithPapers: { type: Object, default: () => new Set() },
-  // Whether the scope list acts as scrollspy nav (daily tab). When false the
-  // list is plain: no active rail, no dimming, no click-to-scroll.
+  // Whether the scope list acts as scrollspy nav (daily tab). When neither this
+  // nor filterEnabled is set the list is plain: no active rail, no dimming, no
+  // click action.
   navEnabled: { type: Boolean, default: true },
+  // Whether the scope list acts as a multi-select filter (All papers tab):
+  // clicking a scope toggles it and emits `filter` with the new id array.
+  filterEnabled: { type: Boolean, default: false },
+  // Scope ids the filter currently selects; empty means all.
+  filterScopeIds: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(['changed', 'navigate']);
+const emit = defineEmits(['changed', 'navigate', 'filter']);
 
 const subscriptions = ref([]);
 const catalog = ref([]);
@@ -73,9 +79,24 @@ function hasPapers(name) {
 }
 
 // In nav mode, scopes with no papers today are inert/dimmed. Outside nav mode
-// (e.g. the All papers tab) every scope reads as a plain, active entry.
+// (All papers filter, Saved) every scope stays clickable/undimmed.
 function navItemDisabled(name) {
   return props.navEnabled && !hasPapers(name);
+}
+
+// One click handler for both list modes: scroll to the scope (daily nav) or
+// filter by it (All papers).
+function onScopeClick(scope) {
+  if (props.navEnabled) {
+    emit('navigate', scope.name);
+  } else if (props.filterEnabled) {
+    const ids = props.filterScopeIds;
+    emit('filter', ids.includes(scope.id) ? ids.filter((id) => id !== scope.id) : [...ids, scope.id]);
+  }
+}
+
+function isFiltered(scope) {
+  return props.filterScopeIds.includes(scope.id);
 }
 
 async function load() {
@@ -88,6 +109,9 @@ async function load() {
     subscriptions.value = subs.subscriptions;
     authored.value = subs.authored;
     catalog.value = cat.catalog;
+    // Drop filtered scopes that were just unfollowed.
+    const kept = props.filterScopeIds.filter((id) => followedIds.value.has(id));
+    if (kept.length !== props.filterScopeIds.length) emit('filter', kept);
   } catch (err) {
     error.value = err.message;
   } finally {
@@ -205,13 +229,19 @@ defineExpose({ reload: load });
       <p v-if="error" class="error">{{ error }}</p>
 
       <!-- Followed scopes = scrollspy nav (daily tab) / plain list elsewhere -->
-      <nav v-if="subscriptions.length" class="scope-nav" :class="{ plain: !navEnabled }">
+      <nav
+        v-if="subscriptions.length"
+        class="scope-nav"
+        :class="{ plain: !navEnabled && !filterEnabled }"
+      >
         <div
           v-for="sub in subscriptions"
           :key="sub.id"
           class="scope-nav-item"
           :class="{
-            active: navEnabled && sub.scope.name === activeScope,
+            active: navEnabled
+              ? sub.scope.name === activeScope
+              : filterEnabled && isFiltered(sub.scope),
             empty: navEnabled && !hasPapers(sub.scope.name),
           }"
         >
@@ -219,7 +249,8 @@ defineExpose({ reload: load });
             class="scope-nav-link"
             :disabled="navItemDisabled(sub.scope.name)"
             :title="sub.scope.interests"
-            @click="navEnabled && emit('navigate', sub.scope.name)"
+            :aria-pressed="filterEnabled ? String(isFiltered(sub.scope)) : undefined"
+            @click="onScopeClick(sub.scope)"
           >
             <span class="scope-nav-name">{{ label(sub.scope) }}</span>
           </button>
