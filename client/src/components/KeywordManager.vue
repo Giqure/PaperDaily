@@ -7,9 +7,15 @@ import { useSidePopover } from '../sidePopover.js';
 
 const { t, locale } = useI18n();
 
-// Minimum scope-name length, mirrored by the server (subscriptions/routes.js).
-// Names shorter than this are too vague to query or auto-fill on.
+// Minimum scope-name lengths, mirrored by the server (subscriptions/routes.js).
+// Names shorter than this are too vague to query or auto-fill on; a name with
+// Han characters needs fewer.
 const MIN_NAME_LEN = 8;
+const MIN_NAME_LEN_HAN = 4;
+
+function minNameLen(name) {
+  return /\p{Script=Han}/u.test(name) ? MIN_NAME_LEN_HAN : MIN_NAME_LEN;
+}
 
 const props = defineProps({
   // Scope name currently in view (scrollspy) — highlighted in the nav.
@@ -43,11 +49,11 @@ const suggesting = ref(false);
 // the main column, so the sidebar always reads as a clean scope nav.
 const { open, root, trigger, popover, maxHeight, toggle, close } = useSidePopover();
 
-// Create-scope form. The user types in one language; the AI fills both labels.
-// `name` is the canonical key (what they typed / the AI's zh name); nameEn/nameZh
-// are the localized display labels.
+// Create-scope form. The user fills the Chinese name, the English name, or both;
+// the AI can fill in the other. The server derives the canonical key from them.
 const showForm = ref(false);
-const form = ref({ name: '', nameEn: '', nameZh: '', queries: '', interests: '' });
+const emptyForm = () => ({ nameZh: '', nameEn: '', queries: '', interests: '' });
+const form = ref(emptyForm());
 
 // Localized display label for a scope, for the active locale.
 function label(scope) {
@@ -61,7 +67,19 @@ function normalizeName(raw) {
   return String(raw ?? '').trim().replace(/\s+/g, ' ');
 }
 
-const normalizedName = computed(() => normalizeName(form.value.name));
+// Whether a filled name meets its minimum length (empty counts as fine).
+function nameLongEnough(raw) {
+  const name = normalizeName(raw);
+  return !name || name.length >= minNameLen(name);
+}
+
+// The name the AI auto-fill works from: the Chinese one if given, else English.
+const suggestSource = computed(
+  () => normalizeName(form.value.nameZh) || normalizeName(form.value.nameEn)
+);
+const canSuggest = computed(
+  () => !!suggestSource.value && nameLongEnough(suggestSource.value)
+);
 
 // Scope ids already followed, to hide them from the catalog picker.
 const followedIds = computed(
@@ -137,8 +155,7 @@ async function follow(scopeId) {
 // Ask the AI to assess + rewrite the name (both languages) and fill the
 // queries + interests fields.
 async function suggestFields() {
-  const name = normalizedName.value;
-  if (name.length < MIN_NAME_LEN) {
+  if (!canSuggest.value) {
     error.value = t('scopes.suggestNeedsName');
     return;
   }
@@ -146,16 +163,11 @@ async function suggestFields() {
   suggesting.value = true;
   try {
     const { nameZh, nameEn, queries, interests } =
-      await subscriptionsApi.suggestScope(name);
+      await subscriptionsApi.suggestScope(suggestSource.value);
     // The AI rewrites the name into refined bilingual labels — write both back.
-    // The canonical name follows the locale's label so the stored key matches
-    // what the user is reading.
+    // A label it couldn't produce keeps what the user typed.
     if (nameZh) form.value.nameZh = nameZh;
     if (nameEn) form.value.nameEn = nameEn;
-    // Mirror scopeLabel: only "all English" reads the English label; every other
-    // mode (zh-CN, en) shows the Chinese one. Keep the canonical name in step.
-    const preferred = locale.value === 'en-all' ? nameEn : nameZh;
-    if (preferred) form.value.name = preferred;
     // queries arrives as an array; the textarea is one-per-line.
     form.value.queries = queries.join('\n');
     form.value.interests = interests || '';
@@ -167,29 +179,34 @@ async function suggestFields() {
 }
 
 async function createScope() {
-  const name = form.value.name.trim();
-  const nameEn = form.value.nameEn.trim();
-  const nameZh = form.value.nameZh.trim();
+  const nameEn = normalizeName(form.value.nameEn);
+  const nameZh = normalizeName(form.value.nameZh);
   // One query per line.
   const queries = form.value.queries
     .split('\n')
     .map((q) => q.trim())
     .filter(Boolean);
-  if (!name || !queries.length) {
+  if (!(nameZh || nameEn) || !queries.length) {
     error.value = t('scopes.errNameQueryRequired');
+    return;
+  }
+  if (!nameLongEnough(nameZh) || !nameLongEnough(nameEn)) {
+    error.value = t('scopes.errNameTooShort', {
+      han: MIN_NAME_LEN_HAN,
+      other: MIN_NAME_LEN,
+    });
     return;
   }
   error.value = '';
   submitting.value = true;
   try {
     await subscriptionsApi.createScope({
-      name,
-      nameEn,
       nameZh,
+      nameEn,
       queries,
       interests: form.value.interests.trim(),
     });
-    form.value = { name: '', nameEn: '', nameZh: '', queries: '', interests: '' };
+    form.value = emptyForm();
     showForm.value = false;
     await load();
     emit('changed');
@@ -339,11 +356,13 @@ defineExpose({ reload: load });
           <form v-else class="scope-form" @submit.prevent="createScope">
             <label>
               <span class="label-row">
-                {{ t('scopes.name') }}
+                <span>
+                  {{ t('scopes.nameZh') }} <small>{{ t('scopes.nameEitherHint') }}</small>
+                </span>
                 <button
                   type="button"
                   class="suggest-btn"
-                  :disabled="submitting || suggesting || normalizedName.length < MIN_NAME_LEN"
+                  :disabled="submitting || suggesting || !canSuggest"
                   :title="t('scopes.suggest')"
                   :aria-label="t('scopes.suggest')"
                   @click="suggestFields"
@@ -365,31 +384,20 @@ defineExpose({ reload: load });
                 </button>
               </span>
               <input
-                v-model="form.name"
+                v-model="form.nameZh"
                 type="text"
-                :minlength="MIN_NAME_LEN"
                 maxlength="80"
-                :placeholder="t('scopes.namePlaceholder')"
+                :placeholder="t('scopes.nameZhPlaceholder')"
                 :disabled="submitting"
               />
             </label>
             <label>
-              {{ t('scopes.nameEn') }} <small>{{ t('scopes.nameLocaleHint') }}</small>
+              {{ t('scopes.nameEn') }}
               <input
                 v-model="form.nameEn"
                 type="text"
                 maxlength="80"
                 :placeholder="t('scopes.nameEnPlaceholder')"
-                :disabled="submitting"
-              />
-            </label>
-            <label>
-              {{ t('scopes.nameZh') }} <small>{{ t('scopes.nameLocaleHint') }}</small>
-              <input
-                v-model="form.nameZh"
-                type="text"
-                maxlength="80"
-                :placeholder="t('scopes.nameZhPlaceholder')"
                 :disabled="submitting"
               />
             </label>
