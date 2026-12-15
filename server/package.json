@@ -13,10 +13,10 @@
   "dependencies": {
     "better-sqlite3": "13.2.0",
     "better-sqlite3-session-store": "0.1.0",
-    "cors": "2.8.5",
+    "cors": "2.8.6",
     "express": "4.22.3",
     "express-rate-limit": "7.5.0",
     "express-session": "1.19.0",
-    "nodemailer": "10.1.7"
+    "nodemailer": "10.6.7"
   }
 }
