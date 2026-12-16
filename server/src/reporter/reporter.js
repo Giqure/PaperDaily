@@ -131,7 +131,14 @@ export async function runReporter(cfg) {
     const scope = scopeWithDefaults(raw, cfg);
     log(`处理范围[${scope.name}]...`);
     const archivedIds = recentArchivedExternalIds(cutoffDateStr(scope.dedup_days));
-    const candidates = await gatherCandidates(scope, archivedIds, cfg);
+    // One scope's failure must not sink the whole day's digest: skip it (stored
+    // as a scope with no new papers) and carry on with the rest.
+    let candidates = [];
+    try {
+      candidates = await gatherCandidates(scope, archivedIds, cfg);
+    } catch (err) {
+      log(`范围[${scope.name}] 抓取失败, 跳过:`, err?.message || err);
+    }
     log(`范围[${scope.name}] 候选数: ${candidates.length}`);
     gathered.push({ scope, candidates });
   }
